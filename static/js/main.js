@@ -7,6 +7,7 @@ if (!(canvas instanceof HTMLCanvasElement)) {
 /** @type {WebGL2RenderingContext} */
 const gl = initWebGL(canvas);
 
+let previousTimestamp = 0;
 
 // --- SHADER SETUP ---
 const vertexShaderSource = `#version 300 es
@@ -14,8 +15,19 @@ const vertexShaderSource = `#version 300 es
 
     in vec3 aPosition;
 
+    uniform float uRotation;
+    uniform vec2 uPosition;
+
     void main() {
-        gl_Position = vec4(aPosition, 1.0);
+        float c = cos(uRotation);
+        float s = sin(uRotation);
+
+        vec2 rotated = vec2(
+            c * aPosition.x - s * aPosition.y,
+            s * aPosition.x + c * aPosition.y
+        );
+
+        gl_Position = vec4(rotated + uPosition, aPosition.z, 1.0);
     }
 `;
 
@@ -37,12 +49,18 @@ gl.useProgram(shaderProgram);
 const positionAttribute = gl.getAttribLocation(shaderProgram, 'aPosition');
 const colourLocation = gl.getUniformLocation(shaderProgram, "uColour");
 const mouseLocation = gl.getUniformLocation(shaderProgram, "mouse");
-
+const rotationLocation = gl.getUniformLocation(shaderProgram, "uRotation");
+const positionLocation =  gl.getUniformLocation(shaderProgram, "uPosition");
 
 // --- INPUTS ---
 
 const mouse = { x:0, y:0 };
-
+const keys = {
+    "w": false,
+    "a": false,
+    "s": false,
+    "d": false
+}
 
 // --- GEOMETRY INITIALISATION ---
 // set geometry here
@@ -56,6 +74,30 @@ class Obj {
     getFacingVector() {
         return {x: -Math.sin(this.rotation), y: Math.cos(this.rotation)}
     }
+
+    // finds the dot product of two objects
+    getDotProduct(otherObj) {
+        const thisFacingV = this.getFacingVector();
+        const otherFacingV = otherObj.getFacingVector();
+        return (thisFacingV.x * otherFacingV.x) + (thisFacingV.y * otherFacingV.y);
+    }
+
+    // finds the dot product of this object, and this object's relation to a target object
+    getTargetDotProduct(targetObj) {
+        const targetDirV = {
+            x : targetObj.position.x - this.position.x,
+            y : targetObj.position.y - this.position.y
+        }
+        const targetDirVLength = Math.sqrt(targetDirV.x * targetDirV.x + targetDirV.y * targetDirV.y);
+        const unitTargetV = {
+            x : targetDirV.x / targetDirVLength,
+            y : targetDirV.y / targetDirVLength
+        }
+
+        const thisFacingV = this.getFacingVector();
+
+        return (thisFacingV.x * unitTargetV.x) + (thisFacingV.y * unitTargetV.y);
+    }
 }
 
 class Health {
@@ -66,10 +108,11 @@ class Health {
 }
 
 class Entity extends Obj {
-    constructor(x, y, z, maxHealth, radius) {
+    constructor(x, y, z, maxHealth, radius, moveSpeed) {
         super(x, y, z);
         this.health = new Health(maxHealth);
         this.radius = radius;
+        this.moveSpeed = moveSpeed
     }
 }
 
@@ -77,10 +120,10 @@ class PointerGeom {
     constructor(ownerObj, segments, colour, arrowLength) {
         this.ownerObj = ownerObj;
         this.colour = colour;
-        this.mesh = this.createPointerGeometery(segments, arrowLength);
+        this.mesh = this.createPointerMesh(segments, arrowLength);
     }
 
-    createPointerGeometery(segments, arrowLength) {
+    createPointerMesh(segments, arrowLength) {
         const radius = this.ownerObj.radius
         const verticies = [0, 0, 0];
         const indicies = [];
@@ -126,14 +169,47 @@ class PointerGeom {
     }
 }
 
-class Player extends Entity {
-    constructor(startx, starty) {
-        super(startx, starty, 0, 100, 0.1);
-        this.geo = new PointerGeom(this, 10, [0.0, 1.0, 0.0, 1.0], 0.06)
+class BulletGeom { // ? UNFINISHED
+    constructor(length, width, arrowLength, colour) {
+        this.colour = colour;
+        this.mesh = this.createBulletMesh(length, width, arrowLength);
+    }
+
+    createBulletMesh(length, width, arrowLength) {
+        const verticies = [0, 0, 0];
+        const indicies = [];
+
+        // generate rectangle
+
+        // generate arrow
+
+        return createMesh(gl, verticies, indicies, positionAttribute);
     }
 }
 
-const player = new Player(0.0, 0.0)
+class Bullet extends Entity {
+    constructor(startx, starty) {
+        super(startx, starty, 0, 1, 0.02, 0.027);
+        this.geo = new BulletGeom(this, 10, [1.0, 0.0, 0.0, 1.0], 0.025);
+    }
+}
+
+class Enemy extends Entity {
+    constructor(startx, starty) {
+        super(startx, starty, 0, 20, 0.04, 0.007);
+        this.geo = new PointerGeom(this, 10, [1.0, 0.0, 0.0, 1.0], 0.025);
+    }
+}
+
+class Player extends Entity {
+    constructor(startx, starty) {
+        super(startx, starty, 0, 100, 0.03, 0.01);
+        this.geo = new PointerGeom(this, 10, [0.0, 1.0, 0.0, 1.0], 0.025);
+    }
+}
+
+const player = new Player(0.0, 0.0);
+const enemy = new Enemy(0.2, 0.2);
 
 // --- RENDER HELPERS ---
 // set uniforms here
@@ -141,545 +217,52 @@ function setUniforms(colour) {
 }
 
 //  --- DRAW FUNCTIONS ---
-function drawMesh(mesh, colour) {
-    gl.uniform4fv(colourLocation, colour);
+function drawEntity(entity) {
+    gl.uniform4fv(colourLocation, entity.geo.colour);
+    gl.uniform1f(rotationLocation, entity.rotation);
+    gl.uniform2f(positionLocation, entity.position.x, entity.position.y);
 
-    gl.bindVertexArray(mesh.vao);
-    gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_SHORT, 0);
+    gl.bindVertexArray(entity.geo.mesh.vao);
+    gl.drawElements(gl.TRIANGLES, entity.geo.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
     gl.bindVertexArray(null);
 }
 
 
 // --- CORE LOOP FUNCTIONS ---
-function processInput(timestamp) 
-{
+function processInput(deltaTime) {
+    const timeScale = deltaTime / 16.666;
+
     // turn player to face cursor
     const targetVector = {x : mouse.x - player.position.x, y : mouse.y - player.position.y, z: 0.0};
-    player.rotation = Math.atan2(targetVector.y, targetVector.x);6uj55555555555555555555555555555555555555[;666666666666666666666re`tr55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555errrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[rwwwwwwwww5][[[[[[[[[[[[[[[[[[[[[[[[[[[55555555[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[511111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111ert7[[[]'98ed#]
-    
-    
-    r]]]]]]]]]] ]tttttttttttttttttttttttttt
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    3333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333yuuuuuuuuuuuuuuuk 455\  90-
-    
-                            •]8 [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[¶¾¾¾¾¾¾¾\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\ŖRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=========================---------------------------//////////////////////////===================================//77777777777777777777777777777777777777777-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=                ]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9v
-    ]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]`]
+    player.rotation = Math.atan2(-targetVector.x, targetVector.y);
+
+    // move the player
+    if (keys.ArrowUp || keys.w) player.position.y += player.moveSpeed * timeScale;
+    if (keys.ArrowDown || keys.s) player.position.y -= player.moveSpeed * timeScale;
+    if (keys.ArrowLeft || keys.a) player.position.x -= player.moveSpeed * timeScale;
+    if (keys.ArrowRight || keys.d) player.position.x += player.moveSpeed * timeScale;
 }
 
-function update(timestamp)
-{
-    
+function update(currentTimestamp, deltaTime) {
+    console.log(enemy.getTargetDotProduct(player));
 }
 
-function render() 
-{
-    gl.clearColor(0.9, 0.9, 0.9, 1.0);
+function render() {
+    gl.clearColor(0.1, 0.1, 0.1, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    drawMesh(player.geo.mesh, player.geo.colour);
+    drawEntity(enemy);
+    drawEntity(player);
 }
 
 // --- MAIN LOOP ---
-function gameLoop(timestamp) {
-    processInput(timestamp);
-    update(timestamp);
+function gameLoop(currentTimestamp) {
+    if (!previousTimestamp) previousTimestamp = currentTimestamp;
+    const deltaTime = currentTimestamp - previousTimestamp;
+    previousTimestamp = currentTimestamp;
+
+    processInput(deltaTime);
+    update(currentTimestamp, deltaTime);
     render();
     requestAnimationFrame(gameLoop);
 }
@@ -691,6 +274,14 @@ canvas.addEventListener("pointermove", (event) => {
     
     mouse.x = x * 2 - 1;
     mouse.y = 1 - y * 2;
+});
+
+window.addEventListener("keydown", (e) => {
+    if (keys.hasOwnProperty(e.key)) keys[e.key] = true;
+});
+
+window.addEventListener("keyup", (e) => {
+    if (keys.hasOwnProperty(e.key)) keys[e.key] = false;
 });
 
 
