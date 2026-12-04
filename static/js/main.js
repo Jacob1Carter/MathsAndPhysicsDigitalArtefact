@@ -194,10 +194,16 @@ class Bullet extends Entity {
     }
 }
 
-class Enemy extends Entity {
+class SentryEnemy extends Entity {
     constructor(startx, starty) {
         super(startx, starty, 0, 20, 0.04, 0.007);
         this.geo = new PointerGeom(this, 10, [1.0, 0.0, 0.0, 1.0], 0.025);
+
+        this.turnAngle = 90;
+        this.viewDP = 45;
+        this.maxViewDist = 0.4;
+        this.maxAlertTime = 1.4;
+        this.alertLevel = 0.0;
     }
 }
 
@@ -209,7 +215,7 @@ class Player extends Entity {
 }
 
 const player = new Player(0.0, 0.0);
-const enemy = new Enemy(0.2, 0.2);
+const sentryEnemy = new SentryEnemy(0.2, 0.2);
 
 // --- RENDER HELPERS ---
 // set uniforms here
@@ -244,14 +250,14 @@ function processInput(deltaTime) {
 }
 
 function update(currentTimestamp, deltaTime) {
-    console.log(enemy.getTargetDotProduct(player));
+
 }
 
 function render() {
     gl.clearColor(0.1, 0.1, 0.1, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    drawEntity(enemy);
+    drawEntity(sentryEnemy);
     drawEntity(player);
 }
 
